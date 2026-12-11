@@ -1530,3 +1530,132 @@ input::placeholder {
         padding: 2rem;
     }
 }
+
+/* Друк кошторису */
+
+@media print {
+    @page {
+        size: A4;
+        margin: 16mm;
+    }
+
+    body {
+        padding: 0;
+        background: white;
+        color: #222222;
+        font-family: Arial, sans-serif;
+        font-size: 10pt;
+    }
+
+    .site-header,.main-content,.skip-link,.noscript,.back-to-top,.mobile-estimate {
+        display: none;
+    }
+
+    .print-sheet {
+        display: block;
+    }
+
+    .print-brand {
+        margin-bottom: 0.5rem;
+        color: #6d5439;
+        font-size: 10pt;
+        font-weight: 700;
+        letter-spacing: 0.05rem;
+    }
+
+    .print-sheet h1 {
+        margin-bottom: 1rem;
+        font-size: 20pt;
+    }
+
+    .print-sheet p {
+        margin-top: 0.5rem;
+    }
+
+    .print-sheet table {
+        width: 100%;
+        margin-block: 1.5rem;
+        border-collapse: collapse;
+        table-layout: fixed;
+    }
+
+    .print-sheet th,.print-sheet td {
+        padding: 0.75rem 0.5rem;
+        border-bottom: 1px solid #dddddd;
+        font-size: 9pt;
+        text-align: left;
+        vertical-align: top;
+        overflow-wrap: anywhere;
+    }
+
+    .print-sheet th {
+        background: #efefe8;
+    }
+
+    .print-sheet th:nth-child(1) {
+        width: 7%;
+    }
+
+    .print-sheet th:nth-child(2) {
+        width: 43%;
+    }
+
+    .print-sheet th:nth-child(3) {
+        width: 23%;
+    }
+
+    .print-sheet th:nth-child(4) {
+        width: 27%;
+    }
+
+    .print-sheet td:last-child,.print-sheet th:last-child {
+        text-align: right;
+    }
+
+    .print-sheet td small {
+        display: block;
+        margin-top: 0.375rem;
+        color: #555555;
+        font-size: 8pt;
+        line-height: 1.5;
+    }
+
+    .print-totals {
+        max-width: 20rem;
+        margin-left: auto;
+    }
+
+    .print-totals p {
+        display: flex;
+        justify-content: space-between;
+        gap: 1rem;
+    }
+
+    .print-grand {
+        margin-top: 0.75rem;
+        padding-top: 0.75rem;
+        border-top: 1px solid #aaaaaa;
+        font-size: 13pt;
+        font-weight: 700;
+    }
+
+    .print-disclaimer {
+        padding-top: 1rem;
+        border-top: 1px solid #dddddd;
+        color: #555555;
+        font-size: 8pt;
+    }
+
+    .print-sheet tr {
+        break-inside: avoid;
+    }
+}
+
+/* Приховані секції */
+[hidden] {
+    display: none;
+}
+
+.print-sheet.is-empty table,.print-sheet.is-empty .print-totals {
+    display: none;
+}
