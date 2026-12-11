@@ -1,0 +1,460 @@
+import argparse
+import getpass
+import json
+import math
+import re
+import secrets
+import sqlite3
+import time
+from html import escape
+from http.server import SimpleHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
+from threading import Lock, Thread
+from urllib.error import HTTPError, URLError
+from urllib.parse import quote, urlsplit
+from urllib.request import Request, urlopen
+
+
+FOLDER = Path(__file__).resolve().parent
+SITE = FOLDER.parent
+if (SITE / "web-practice" / "index.html").is_file():
+    SITE = SITE / "web-practice"
+BOT_NAME = "KeramikaDTKoshtorysBot"
+CONTACT_URL = "https://keramika.if.ua/index.php?route=information/contact"
+# Збереження та прив'язка кошторисів
+class Estimates:
+    def __init__(self, path):
+        self.db = sqlite3.connect(path, check_same_thread=False)
+        self.db.row_factory = sqlite3.Row
+        self.lock = Lock()
+        self.db.executescript("""
+            CREATE TABLE IF NOT EXISTS estimates (
+                id INTEGER PRIMARY KEY,
+                code TEXT UNIQUE NOT NULL,
+                owner INTEGER,
+                data TEXT NOT NULL
+            );
+        """)
+
+    def save(self, data):
+        code = secrets.token_urlsafe(18)
+        with self.lock, self.db:
+            self.db.execute(
+                "INSERT INTO estimates (code, data) VALUES (?, ?)",
+                (code, json.dumps(data, ensure_ascii=False, allow_nan=False)),
+            )
+        return code
+
+    def read(self, code):
+        with self.lock:
+            return self.db.execute("SELECT * FROM estimates WHERE code = ?", (code,)).fetchone()
+
+    def claim(self, code, owner):
+        with self.lock, self.db:
+            return self.db.execute(
+                """UPDATE estimates SET owner = ?
+                WHERE code = ? AND (owner IS NULL OR owner = ?) RETURNING *""",
+                (owner, code, owner),
+            ).fetchone()
+
+    def history(self, owner):
+        with self.lock:
+            return self.db.execute(
+                "SELECT * FROM estimates WHERE owner = ? ORDER BY id DESC LIMIT 10", (owner,)
+            ).fetchall()
+
+def number_in(value, maximum):
+    return type(value) in (float, int) and 0 <= value <= maximum and math.isfinite(value)
+
+
+def valid_estimate(data):
+    if not isinstance(data, dict):
+        return False
+    name = data.get("name")
+    items = data.get("items")
+    if not isinstance(name, str) or len(name) > 80 or not isinstance(items, list) or not items:
+        return False
+    if not number_in(data.get("discount"), 100) or not number_in(data.get("delivery"), 1_000_000):
+        return False
+    if not number_in(data.get("total"), 1_000_000_000_000_000):
+        return False
+    for item in items:
+        if not isinstance(item, dict) or item.get("mode") not in ("area", "quantity"):
+            return False
+        title = item.get("name")
+        source = item.get("source")
+        result = item.get("result")
+        if not isinstance(title, str) or not title.strip() or len(title) > 100:
+            return False
+        if not isinstance(source, dict) or not isinstance(result, dict):
+            return False
+        if item.get("productId") is not None and not re.fullmatch(r"\d{1,12}", str(item["productId"])):
+            return False
+        if not number_in(result.get("quantity"), 10_000_000_000_000) or result["quantity"] <= 0:
+            return False
+        if result.get("unit") not in ("м²", "шт.", "міш.", "уп.", "м", "кг"):
+            return False
+        packages = result.get("packages")
+        if packages is not None and (type(packages) is not int or packages < 1):
+            return False
+        if not number_in(source.get("price"), 1_000_000):
+            return False
+        if item["mode"] == "area":
+            if any(not number_in(source.get(key), 1_000_000) or source[key] == 0 for key in ("length", "width")):
+                return False
+            if not number_in(source.get("reserve"), 100):
+                return False
+            coverage = source.get("coverage")
+            if coverage is not None and (not number_in(coverage, 1_000_000) or coverage == 0):
+                return False
+        elif not number_in(source.get("amount"), 1_000_000) or source["amount"] == 0:
+            return False
+        elif source.get("unit") not in ("шт.", "міш.", "уп.", "м", "кг"):
+            return False
+    return True
+
+
+# Сайт і передача кошторисів
+def create_server(store, port, username):
+    class SiteHandler(SimpleHTTPRequestHandler):
+        def __init__(self, *args):
+            super().__init__(*args, directory=str(SITE))
+
+        def log_message(self, _format, *_args):
+            pass
+
+        # Локальний сервер відкриває лише файли сайту.
+        def send_head(self):
+            path = Path(self.translate_path(self.path)).resolve()
+            index = SITE / "index.html"
+            if path == SITE:
+                path = index.resolve()
+            assets = SITE / "assets"
+            if not path.is_file() or (path != index and not path.is_relative_to(assets)):
+                self.send_error(404)
+                return None
+            return super().send_head()
+
+        def end_headers(self):
+            self.send_header("Referrer-Policy", "no-referrer")
+            super().end_headers()
+
+        def send_json(self, status, data):
+            body = json.dumps(data, ensure_ascii=False).encode()
+            self.send_response(status)
+            self.send_header("Content-Type", "application/json; charset=utf-8")
+            self.send_header("Cache-Control", "no-store")
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+
+        def do_GET(self):
+            path = urlsplit(self.path).path
+            match = re.fullmatch(r"/api/estimates/([A-Za-z0-9_-]{24})", path)
+            if match:
+                row = store.read(match[1])
+                if row:
+                    self.send_json(200, json.loads(row["data"]))
+                else:
+                    self.send_json(404, {"error": "Кошторис не знайдено."})
+                return
+            super().do_GET()
+
+        def do_POST(self):
+            if self.path != "/api/estimates":
+                self.send_error(404)
+                return
+            if self.headers.get_content_type() != "application/json":
+                self.send_json(415, {"error": "Очікується JSON."})
+                return
+            try:
+                length = int(self.headers.get("Content-Length", "0"))
+                if not 0 < length <= 131_072:
+                    raise ValueError()
+                data = json.loads(self.rfile.read(length))
+                if not valid_estimate(data):
+                    raise ValueError()
+                code = store.save(data)
+            except (ValueError, OverflowError):
+                self.send_json(400, {"error": "Перевірте дані кошторису."})
+                return
+            self.send_json(201, {"url": f"https://t.me/{username}?start={code}"})
+
+    return ThreadingHTTPServer(("127.0.0.1", port), SiteHandler)
+
+
+# Повідомлення і кнопки Telegram
+def telegram_request(token, method, data=None):
+    request = Request(
+        f"https://api.telegram.org/bot{token}/{method}",
+        data=json.dumps(data or {}).encode(),
+        headers={"Content-Type": "application/json"},
+    )
+    with urlopen(request, timeout=35) as response:
+        result = json.load(response)
+    if not result.get("ok"):
+        raise ValueError("Telegram не прийняв запит.")
+    return result["result"]
+
+
+def row_button(text, callback):
+    return [{"text": text, "callback_data": callback}]
+
+
+def format_amount(value):
+    return f"{value:,.2f}".replace(",", " ").replace(".", ",")
+
+
+MENU = [
+    ["🧮 Калькулятор", "🧾 Мої кошториси"],
+    ["ℹ️ Як користуватися", "📍 Контакти"],
+]
+KEYBOARD = {
+    "keyboard": [[{"text": label} for label in row] for row in MENU],
+    "resize_keyboard": True,
+    "is_persistent": True,
+}
+ACTIONS = {
+    MENU[0][0]: "calculator", "/calculator": "calculator",
+    MENU[0][1]: "history", "/estimates": "history",
+    MENU[1][0]: "help", "/help": "help",
+    MENU[1][1]: "contacts", "/contacts": "contacts",
+}
+COMMANDS = [
+    {"command": "start", "description": "Почати"},
+    {"command": "calculator", "description": "Відкрити калькулятор"},
+    {"command": "estimates", "description": "Мої кошториси"},
+    {"command": "help", "description": "Як користуватися"},
+    {"command": "contacts", "description": "Контакти магазину"},
+]
+BACK_TO_HISTORY = row_button("← До моїх кошторисів", "history")
+
+
+def estimate_number(row):
+    return f"KD-{row['id']:04d}"
+
+
+def greeting(hour):
+    if 5 <= hour < 12:
+        return "Доброго ранку"
+    if 12 <= hour < 18:
+        return "Добрий день"
+    if 18 <= hour < 23:
+        return "Добрий вечір"
+    return "Вітаємо"
+
+
+def send_card(send, row, site_url, saved=False):
+    data = json.loads(row["data"])
+    name = escape(data["name"].strip() or "Кошторис матеріалів")
+    text = (
+        f"🧾 <b>{name}</b>\n"
+        f"№ {estimate_number(row)} · Позицій: {len(data['items'])}\n"
+        f"Разом: <b>{format_amount(data['total'])} грн</b>\n\n"
+        "Ціни орієнтовні. Наявність і остаточну вартість уточнюйте в магазині."
+    )
+    code = row["code"]
+    if site_url.startswith("https://"):
+        open_button = [{"text": "↗ Відкрити на сайті", "url": f"{site_url}?estimate={quote(code)}"}]
+    else:
+        open_button = row_button("↗ Відкрити на сайті", "open:" + code)
+    prefix = "✅ Кошторис додано до ваших розрахунків.\n\n" if saved else ""
+    send(prefix + text, [
+        open_button,
+        BACK_TO_HISTORY,
+    ])
+
+
+def handle_update(update, store, site_url, call):
+    callback = update.get("callback_query")
+    message = callback.get("message") if callback else update.get("message")
+    if not message or message.get("chat", {}).get("type") != "private":
+        return
+    chat = message["chat"]["id"]
+    owner = callback["from"]["id"] if callback else message["from"]["id"]
+
+    def send(text, buttons=None, keyboard=None):
+        data = {
+            "chat_id": chat, "text": text, "parse_mode": "HTML",
+            "link_preview_options": {"is_disabled": True},
+        }
+        if callback and keyboard is None:
+            data["message_id"] = message["message_id"]
+            data["reply_markup"] = {"inline_keyboard": buttons or []}
+            if message.get("text") == re.sub(r"</?b>", "", text) and message.get("reply_markup") == data["reply_markup"]:
+                return
+            call("editMessageText", data)
+        else:
+            if buttons:
+                data["reply_markup"] = {"inline_keyboard": buttons}
+            elif keyboard:
+                data["reply_markup"] = keyboard
+            call("sendMessage", data)
+
+    def show_history(note=""):
+        rows = store.history(owner)
+        buttons = [
+            row_button(
+                f"{estimate_number(row)} · {(json.loads(row['data'])['name'].strip() or 'Кошторис')[:45]}",
+                "card:" + row["code"],
+            )
+            for row in rows
+        ]
+        details = ("Натисніть на кошторис, щоб переглянути його."
+                   if rows else "Збережіть розрахунок із сайту, щоб він з’явився тут.")
+        send(note + "🧾 <b>Мої кошториси</b>\n" + details, buttons)
+
+    if callback:
+        call("answerCallbackQuery", {"callback_query_id": callback["id"]})
+        action = callback.get("data", "")
+    else:
+        text = message.get("text", "").strip()
+        if not text:
+            return
+        words = text.split(maxsplit=1)
+        if words[0] == "/start":
+            send(f"👋 <b>{greeting(time.localtime().tm_hour)}!</b> Це «Кераміка-ДТ».\n"
+                 "Тут зберігаються ваші кошториси з калькулятора матеріалів.", keyboard=KEYBOARD)
+            if len(words) == 2:
+                row = store.claim(words[1], owner)
+                if row:
+                    send_card(send, row, site_url, saved=True)
+                else:
+                    send("Посилання на кошторис недоступне.", [BACK_TO_HISTORY])
+            return
+        action = ACTIONS.get(text)
+        if not action:
+            send("Оберіть дію на клавіатурі внизу.", keyboard=KEYBOARD)
+            return
+
+    if action == "menu":
+        send("Основні дії доступні на клавіатурі внизу.")
+        send("Оберіть потрібний розділ.", keyboard=KEYBOARD)
+        return
+    if action == "calculator":
+        url = site_url + "#calculator"
+        if site_url.startswith("https://"):
+            send("🧮 <b>Калькулятор матеріалів</b>",
+                 [[{"text": "Відкрити калькулятор ↗", "url": url}]])
+        else:
+            send("🧮 <b>Калькулятор матеріалів</b>\n"
+                 f"Відкрийте на комп’ютері, де запущено сайт:\n{escape(url)}")
+        return
+    if action == "history":
+        show_history()
+        return
+    if action == "help":
+        send("ℹ️ <b>Як користуватися</b>\n\n"
+             "1. Відкрийте калькулятор і виберіть матеріал у каталозі.\n"
+             "2. Вкажіть розміри або кількість і додайте позицію до кошторису.\n"
+             "3. Збережіть PDF або натисніть «Зберегти в Telegram».\n\n"
+             "Збережені розрахунки можна відкрити в розділі «Мої кошториси».")
+        return
+    if action == "contacts":
+        send("📍 <b>Магазин-склад «Кераміка-ДТ»</b>\n"
+             "м. Івано-Франківськ, вул. Польова, 5\n\n"
+             "☎️ 050 373 81 64 · 097 941 14 74\n"
+             "🕘 Пн–Пт, 9:00–17:00\n\n"
+             "Підготуйте список матеріалів, щоб магазин міг уточнити наявність і доставку.",
+             [[{"text": "Контакти й схема проїзду ↗", "url": CONTACT_URL}]])
+        return
+    parts = action.split(":")
+    if len(parts) < 2:
+        return
+    command, code = parts[:2]
+    row = store.read(code)
+    if not row or row["owner"] != owner:
+        send("Кошторис недоступний.", [BACK_TO_HISTORY])
+        return
+    back = row_button("← До кошторису", "card:" + code)
+    if command == "card":
+        send_card(send, row, site_url)
+    elif command == "open":
+        send(f"↗ <b>Кошторис №{estimate_number(row)}</b>\n"
+             f"Відкрийте на комп’ютері, де запущено сайт:\n{escape(site_url)}?estimate={quote(code)}",
+             [back])
+def poll_bot(token, store, site_url):
+    offset = 0
+    connected = False
+
+    def call(method, data):
+        return telegram_request(token, method, data)
+
+    while True:
+        try:
+            updates = call("getUpdates", {
+                "offset": offset, "timeout": 25, "allowed_updates": ["message", "callback_query"],
+            })
+            if not connected:
+                print("Бот приймає оновлення з Telegram.")
+                connected = True
+            for update in updates:
+                try:
+                    handle_update(update, store, site_url, call)
+                except HTTPError:
+                    print("Telegram не прийняв відповідь на дію.")
+                offset = update["update_id"] + 1
+        except HTTPError as error:
+            connected = False
+            print(f"Telegram API повернув HTTP {error.code}. Повторюю спробу.")
+            time.sleep(3)
+        except (OSError, ValueError):
+            connected = False
+            print("З’єднання з Telegram перервано. Повторюю спробу.")
+            time.sleep(3)
+
+
+def main():
+    parser = argparse.ArgumentParser(description="Сайт і Telegram-бот кошторисів")
+    parser.add_argument("--port", type=int, default=8765)
+    parser.add_argument("--site-url", help="Публічна HTTPS-адреса сайту, якщо вона налаштована")
+    args = parser.parse_args()
+    if args.site_url and (not args.site_url.startswith("https://") or urlsplit(args.site_url).query or urlsplit(args.site_url).fragment):
+        parser.error("--site-url має бути HTTPS-адресою без параметрів")
+    local_url = f"http://127.0.0.1:{args.port}/"
+    site_url = args.site_url or local_url
+
+    try:
+        with urlopen(local_url, timeout=1) as response:
+            running = b'id="telegram-button"' in response.read(65536)
+    except OSError:
+        running = False
+
+    if running:
+        print(f"Сайт уже запущений: {local_url}")
+        return
+
+    token = getpass.getpass("Введіть токен Telegram-бота: ").strip()
+    if not re.fullmatch(r"\d+:[A-Za-z0-9_-]+", token):
+        parser.error("Некоректний формат токена")
+    try:
+        username = telegram_request(token, "getMe")["username"]
+    except (HTTPError, URLError, TimeoutError, ValueError, KeyError):
+        parser.error("Не вдалося підключити бота. Перевірте токен і доступ до Telegram")
+
+    # Приймаємо тільки токен бота цього проєкту.
+    if username.casefold() != BOT_NAME.casefold():
+        parser.error(f"Токен належить @{username}. Для цього сайту потрібен @{BOT_NAME}.")
+
+    try:
+        telegram_request(token, "setMyCommands", {"commands": COMMANDS})
+    except (OSError, ValueError):
+        print("Меню команд не вдалося оновити.")
+    store = Estimates(FOLDER / "estimates.sqlite3")
+    try:
+        server = create_server(store, args.port, username)
+    except OSError:
+        parser.error(f"Не вдалося відкрити локальний порт {args.port}. Перевірте, чи він вільний.")
+
+    with server:
+        Thread(target=poll_bot, args=(token, store, site_url), daemon=True).start()
+        print(f"Бота @{username} підключено. Сайт: {local_url}")
+        print("Поки бот працює, залиште це вікно відкритим.")
+        try:
+            server.serve_forever()
+        except KeyboardInterrupt:
+            print("Роботу завершено.")
+
+
+if __name__ == "__main__":
+    main()
