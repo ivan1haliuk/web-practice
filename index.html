@@ -1,0 +1,352 @@
+<!DOCTYPE html>
+<html lang="uk">
+    <head>
+        <meta charset="UTF-8">
+        <meta name="viewport" content="width=device-width, initial-scale=1.0">
+        <meta name="theme-color" content="#a5482c">
+        <meta name="description" content="Каталог матеріалів, простий калькулятор і особистий кошторис для вашого проєкту.">
+        <title>Матеріали та кошторис – Кераміка-ДТ</title>
+        <link rel="icon" href="assets/images/favicon.webp" type="image/webp">
+        <link rel="stylesheet" href="assets/css/variables.css">
+        <link rel="stylesheet" href="assets/css/style.css">
+        <link rel="preload" href="assets/data/products.json" as="fetch" crossorigin>
+        <script src="assets/js/calculator.js" defer></script>
+        <script src="assets/js/main.js" defer></script>
+    </head>
+    <body>
+        <a class="skip-link" href="#workflow">До робочої області</a>
+
+        <header class="site-header">
+            <div class="header-inner container">
+                <a class="brand" href="https://keramika.if.ua/" target="_blank" rel="noopener noreferrer">
+                    <span class="brand-mark">К</span>
+                    <span class="brand-text">
+                        <strong>КЕРАМІКА <span>/ ДТ</span></strong>
+                        <small>Будівельні матеріали</small>
+                    </span>
+                </a>
+                <a class="store-link" href="https://keramika.if.ua/index.php?route=information/contact" target="_blank" rel="noopener noreferrer">
+                    Контакти <span>↗</span>
+                </a>
+            </div>
+        </header>
+
+        <main class="container main-content">
+            <section class="hero">
+                <div class="hero-content">
+                    <h1 id="page-title">Будівельні матеріали <span>та кошторис</span></h1>
+                    <p class="hero-description">Підберіть матеріали для свого проєкту, розрахуйте кількість і збережіть кошторис у PDF або Telegram.</p>
+                    <a class="primary-button hero-catalog" id="hero-catalog" href="#catalog-panel">Перейти до каталогу <span>↓</span></a>
+                </div>
+
+                <div class="hero-art">
+                    <div class="hero-scenes">
+                        <img class="hero-scene is-active" src="assets/images/hero-materials-paving.webp"
+                             srcset="assets/images/hero-materials-paving-small.webp 560w, assets/images/hero-materials-paving.webp 1120w"
+                             sizes="(min-width: 100rem) 46rem, (min-width: 64rem) 48vw, 90vw"
+                             width="1120" height="560" fetchpriority="high" alt="">
+                        <img class="hero-scene" src="assets/images/favicon.webp" data-src="assets/images/hero-materials-brick.webp"
+                             data-srcset="assets/images/hero-materials-brick-small.webp 560w, assets/images/hero-materials-brick.webp 1120w"
+                             sizes="(min-width: 100rem) 46rem, (min-width: 64rem) 48vw, 90vw"
+                             width="1120" height="560" fetchpriority="low" hidden alt="">
+                        <img class="hero-scene" src="assets/images/favicon.webp" data-src="assets/images/hero-materials-curb.webp"
+                             data-srcset="assets/images/hero-materials-curb-small.webp 560w, assets/images/hero-materials-curb.webp 1120w"
+                             sizes="(min-width: 100rem) 46rem, (min-width: 64rem) 48vw, 90vw"
+                             width="1120" height="560" fetchpriority="low" hidden alt="">
+                        <img class="hero-scene" src="assets/images/favicon.webp" data-src="assets/images/hero-materials-block.webp"
+                             data-srcset="assets/images/hero-materials-block-small.webp 560w, assets/images/hero-materials-block.webp 1120w"
+                             sizes="(min-width: 100rem) 46rem, (min-width: 64rem) 48vw, 90vw"
+                             width="1120" height="560" fetchpriority="low" hidden alt="">
+                        <img class="hero-scene" src="assets/images/favicon.webp" data-src="assets/images/hero-materials-mix.webp"
+                             data-srcset="assets/images/hero-materials-mix-small.webp 560w, assets/images/hero-materials-mix.webp 1120w"
+                             sizes="(min-width: 100rem) 46rem, (min-width: 64rem) 48vw, 90vw"
+                             width="1120" height="560" fetchpriority="low" hidden alt="">
+                    </div>
+                    <div class="hero-art-caption">
+                        <span class="hero-material-name" id="hero-material-name">Бруківка</span>
+                        <div class="hero-dots" id="hero-dots" hidden>
+                            <button class="hero-dot is-active" type="button"><span class="sr-only">Бруківка</span></button>
+                            <button class="hero-dot" type="button"><span class="sr-only">Цегла</span></button>
+                            <button class="hero-dot" type="button"><span class="sr-only">Бордюри</span></button>
+                            <button class="hero-dot" type="button"><span class="sr-only">Газоблоки</span></button>
+                            <button class="hero-dot" type="button"><span class="sr-only">Клей і цемент</span></button>
+                        </div>
+                    </div>
+                </div>
+            </section>
+
+            <nav class="workflow-tabs" id="workflow">
+                <button class="workflow-tab is-active" type="button" id="catalog-tab" data-panel="catalog-panel">
+                    Каталог <span class="tab-count" id="catalog-count" hidden></span>
+                </button>
+                <button class="workflow-tab" type="button" id="calculator-tab" data-panel="calculator">
+                    Калькулятор
+                </button>
+                <button class="workflow-tab" type="button" id="estimate-tab" data-panel="order">
+                    Кошторис <span class="tab-count" id="estimate-tab-count">0</span>
+                </button>
+            </nav>
+
+            <div class="workspace">
+                <div class="main-column">
+                    <section class="catalog-panel" id="catalog-panel">
+                        <div class="section-heading">
+                            <div>
+                                <h2>Каталог матеріалів</h2>
+                            </div>
+                            <button class="outline-button" type="button" id="custom-material">＋ Свій матеріал</button>
+                        </div>
+
+                        <div class="search-wrap">
+                            <label class="sr-only" for="product-search">Пошук товарів</label>
+                            <img class="search-icon" src="assets/images/search.webp" width="20" height="20" alt="">
+                            <input id="product-search" type="search" placeholder="Назва товару або артикул…" autocomplete="off" disabled>
+                            <button class="clear-search" type="button" id="clear-search" hidden>×<span class="sr-only"> Очистити пошук</span></button>
+                            <div class="search-suggestions" id="search-suggestions" hidden></div>
+                        </div>
+
+                        <div class="category-filters" id="category-filters"></div>
+                        <div class="catalog-meta">
+                            <div class="catalog-status">
+                                <output id="catalog-result-count" for="product-search catalog-sort">Завантаження каталогу…</output>
+                                <span class="demo-badge">Умовні ціни</span>
+                            </div>
+                            <label class="catalog-sort">
+                                <span class="sr-only">Сортування товарів</span>
+                                <select id="catalog-sort" disabled>
+                                    <option value="default">За замовчуванням</option>
+                                    <option value="price-asc">Ціна за зростанням</option>
+                                    <option value="price-desc">Ціна за спаданням</option>
+                                    <option value="name">Назва від А до Я</option>
+                                </select>
+                            </label>
+                        </div>
+                        <button class="outline-button catalog-retry" type="button" id="retry-catalog" hidden>Спробувати ще раз</button>
+                        <div class="product-grid" id="product-grid"></div>
+
+                        <div class="empty-state" id="no-results" hidden>
+                            <span class="empty-icon">⌕</span>
+                            <h3>Товарів не знайдено</h3>
+                            <p>Спробуйте іншу назву, артикул або категорію.</p>
+                            <button class="outline-button" type="button" id="reset-filters">Скинути фільтри</button>
+                        </div>
+
+                        <button class="show-more" type="button" id="show-more" hidden>Показати ще товари ↓</button>
+                        <p class="catalog-disclaimer">Актуальну ціну можна вказати в калькуляторі.</p>
+                    </section>
+
+                    <section class="card calculator-card" id="calculator" hidden>
+                        <div class="section-heading">
+                            <div>
+                                <h2 id="calculator-title">Скільки матеріалу потрібно?</h2>
+                                <p class="section-description">Вкажіть розміри або кількість.</p>
+                            </div>
+                            <button class="text-button" type="button" id="example-button">Приклад ↗</button>
+                        </div>
+
+                        <div class="mode-switch">
+                            <button class="mode-button is-active" type="button" id="area-mode">За площею</button>
+                            <button class="mode-button" type="button" id="quantity-mode">За кількістю</button>
+                        </div>
+                        <p class="mode-description" id="mode-description"></p>
+
+                        <form id="material-form" novalidate>
+                            <div class="field">
+                                <label for="material-name">Назва матеріалу</label>
+                                <input id="material-name" name="material" maxlength="100" placeholder="Введіть назву матеріалу" autocomplete="off">
+                                <span class="field-error" id="material-name-error"></span>
+                            </div>
+
+                            <div id="area-fields">
+                                <div class="field-grid">
+                                    <div class="field">
+                                        <label for="length">Довжина ділянки</label>
+                                        <div class="input-unit">
+                                            <input id="length" inputmode="decimal" placeholder="5">
+                                            <span>м</span>
+                                        </div>
+                                        <span class="field-error" id="length-error"></span>
+                                    </div>
+                                    <div class="field">
+                                        <label for="width">Ширина ділянки</label>
+                                        <div class="input-unit">
+                                            <input id="width" inputmode="decimal" placeholder="4">
+                                            <span>м</span>
+                                        </div>
+                                        <span class="field-error" id="width-error"></span>
+                                    </div>
+                                    <div class="field">
+                                        <label for="reserve">Запас матеріалу</label>
+                                        <div class="input-unit">
+                                            <input id="reserve" inputmode="decimal" value="5">
+                                            <span>%</span>
+                                        </div>
+                                        <span class="field-hint" id="reserve-hint">Запас враховує підрізку матеріалу.</span>
+                                        <span class="field-error" id="reserve-error"></span>
+                                    </div>
+                                    <div class="field">
+                                        <label for="coverage">Площа в упаковці</label>
+                                        <div class="input-unit">
+                                            <input id="coverage" inputmode="decimal" placeholder="Необов’язково">
+                                            <span>м²</span>
+                                        </div>
+                                        <span class="field-hint" id="coverage-hint">Вкажіть площу з етикетки, якщо товар продається упаковками.</span>
+                                        <span class="field-error" id="coverage-error"></span>
+                                    </div>
+                                </div>
+                            </div>
+
+                            <div id="quantity-fields" hidden>
+                                <div class="field-grid">
+                                    <div class="field">
+                                        <label for="quantity">Кількість</label>
+                                        <input id="quantity" inputmode="decimal" value="1">
+                                        <span class="field-error" id="quantity-error"></span>
+                                    </div>
+                                    <div class="field">
+                                        <label for="unit">Одиниця виміру</label>
+                                        <select id="unit">
+                                            <option value="шт.">Штуки</option>
+                                            <option value="міш.">Мішки</option>
+                                            <option value="уп.">Упаковки</option>
+                                            <option value="м">Погонні метри</option>
+                                            <option value="кг">Кілограми</option>
+                                        </select>
+                                    </div>
+                                </div>
+                            </div>
+
+                            <div class="field">
+                                <label for="price" id="price-label">Ціна за м²</label>
+                                <div class="input-unit">
+                                    <input id="price" inputmode="decimal" placeholder="Введіть ціну">
+                                    <span>грн</span>
+                                </div>
+                                <span class="field-hint" id="price-hint">Ціну з каталогу можна змінити на актуальну.</span>
+                                <span class="field-error" id="price-error"></span>
+                            </div>
+
+                            <div class="calculation-preview">
+                                <div class="preview-breakdown" id="preview-breakdown">
+                                    <div><span>Площа ділянки</span><strong id="base-result">—</strong></div>
+                                    <div><span>Із запасом</span><strong id="need-result">—</strong></div>
+                                    <div><span>Упаковки</span><strong id="pack-result">—</strong></div>
+                                </div>
+                                <div class="preview-bottom">
+                                    <div><span>До замовлення</span><strong id="purchase-result">—</strong></div>
+                                    <div class="line-price"><span>Вартість матеріалу</span><strong id="line-total">—</strong></div>
+                                </div>
+                            </div>
+
+                            <button class="primary-button add-button" type="submit" id="add-button">＋ Додати до кошторису</button>
+                            <button class="cancel-edit text-button" type="button" id="cancel-edit" hidden>Скасувати редагування</button>
+                            <output class="form-message" id="form-message"></output>
+                            <button class="after-add-link" type="button" id="go-to-estimate" hidden>Переглянути кошторис →</button>
+                        </form>
+                    </section>
+
+                    <section class="card order-card" id="order" hidden>
+                        <div class="section-heading">
+                            <div><h2>Ваш кошторис <span class="count-badge" id="order-count">0</span></h2></div>
+                            <button class="text-button" type="button" id="clear-button" hidden>Очистити</button>
+                        </div>
+
+                        <div class="field estimate-project">
+                            <label for="project-name">Назва проєкту <span class="optional-label">необов’язково</span></label>
+                            <input id="project-name" maxlength="80" placeholder="Наприклад, Доріжка біля будинку" autocomplete="off">
+                        </div>
+
+                        <div class="empty-state" id="empty-state">
+                            <span class="empty-icon">▦</span>
+                            <h3>Кошторис порожній</h3>
+                            <p>Додайте матеріал із каталогу або введіть свій.</p>
+                            <button class="outline-button" type="button" id="empty-catalog">Відкрити каталог →</button>
+                        </div>
+                        <ol class="order-list" id="order-list"></ol>
+                        <button class="outline-button add-another" type="button" id="add-another">＋ Додати ще матеріал</button>
+                    </section>
+                </div>
+
+                <aside class="summary-column">
+                    <section class="summary-card">
+                        <h2 id="summary-title">Підсумок проєкту</h2>
+                        <div class="summary-row"><span>Матеріали <span id="summary-count">(0)</span></span><strong id="subtotal">0,00 грн</strong></div>
+
+                        <div class="summary-inputs">
+                            <div class="field">
+                                <label for="discount">Знижка на матеріали</label>
+                                <div class="input-unit">
+                                    <input id="discount" inputmode="decimal" value="0">
+                                    <span>%</span>
+                                </div>
+                                <span class="field-error" id="discount-error"></span>
+                            </div>
+                            <div class="field">
+                                <label for="delivery">Доставка</label>
+                                <div class="input-unit">
+                                    <input id="delivery" inputmode="decimal" value="0">
+                                    <span>грн</span>
+                                </div>
+                                <span class="field-error" id="delivery-error"></span>
+                            </div>
+                        </div>
+
+                        <div class="summary-row discount-row"><span>Сума знижки</span><strong id="discount-total">0,00 грн</strong></div>
+                        <div class="grand-total"><span>Орієнтовно до сплати</span><output id="grand-total" for="discount delivery">0,00 грн</output></div>
+                        <button class="print-button" type="button" id="print-button" disabled>Зберегти PDF ↗</button>
+                        <button class="telegram-button" type="button" id="telegram-button" disabled>Зберегти в Telegram ↗</button>
+                        <output class="telegram-status" id="telegram-status"></output>
+                        <button class="summary-estimate-link" type="button" id="summary-estimate">Переглянути позиції <span>→</span></button>
+                        <p class="print-note">Ціни орієнтовні. <a href="https://keramika.if.ua/index.php?route=information/contact" target="_blank" rel="noopener noreferrer">Уточнити ціну й наявність ↗</a></p>
+                    </section>
+                </aside>
+            </div>
+
+            <footer class="site-footer">
+                <p>ПВКП «Кераміка-ДТ» <span>·</span> Проєкт виробничої практики</p>
+            </footer>
+        </main>
+
+        <div class="mobile-estimate" id="mobile-estimate" hidden>
+            <button class="mobile-estimate-button" id="mobile-estimate-open" type="button">
+                <span class="mobile-estimate-icon"></span>
+                <span class="mobile-estimate-details">
+                    <strong id="mobile-estimate-total">0,00 грн</strong>
+                    <small id="mobile-estimate-count">Позицій: 0</small>
+                </span>
+                <span class="mobile-estimate-action">Кошторис →</span>
+            </button>
+            <output class="mobile-estimate-status" id="mobile-estimate-status"></output>
+        </div>
+
+        <button class="back-to-top" id="back-to-top" type="button" title="Нагору" hidden>
+            ↑<span class="sr-only"> На початок сторінки</span>
+        </button>
+
+        <section class="print-sheet" id="print-sheet">
+            <p class="print-brand">ПВКП «Кераміка-ДТ»</p>
+            <h1>Попередній кошторис матеріалів</h1>
+            <p id="print-project"></p>
+            <p id="print-date"></p>
+            <table>
+                <thead>
+                    <tr>
+                        <th scope="col">№</th>
+                        <th scope="col">Матеріал</th>
+                        <th scope="col">Кількість / ціна</th>
+                        <th scope="col">Вартість</th>
+                    </tr>
+                </thead>
+                <tbody id="print-items"></tbody>
+            </table>
+            <div class="print-totals">
+                <p><span>Матеріали</span><strong id="print-subtotal"></strong></p>
+                <p><span>Знижка</span><strong id="print-discount"></strong></p>
+                <p><span>Доставка</span><strong id="print-delivery"></strong></p>
+                <p class="print-grand"><span>Разом</span><strong id="print-total"></strong></p>
+            </div>
+            <p class="print-disclaimer">Попередній кошторис. Актуальну ціну й наявність матеріалів уточнюйте в магазині.</p>
+        </section>
+        <noscript><p class="noscript">Для роботи калькулятора потрібно увімкнути JavaScript.</p></noscript>
+    </body>
+</html>

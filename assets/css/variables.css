@@ -1,0 +1,14 @@
+/* Шрифт і кольори сайту */
+:root {
+    color-scheme: light;
+    --font-primary: "Segoe UI", Arial, sans-serif;
+    --page: #f5f4ef;
+    --paper: #ffffff;
+    --text: #29372e;
+    --muted: #626d60;
+    --line: #dce1d5;
+    --accent: #a5482c;
+    --accent-hover: #85371f;
+    --green: #304737;
+    --soft-green: #edf2e6;
+}
