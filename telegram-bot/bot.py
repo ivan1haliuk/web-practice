@@ -21,6 +21,18 @@ if (SITE / "web-practice" / "index.html").is_file():
     SITE = SITE / "web-practice"
 BOT_NAME = "KeramikaDTKoshtorysBot"
 CONTACT_URL = "https://keramika.if.ua/index.php?route=information/contact"
+TOPICS = {
+    "stock": "Наявність",
+    "price": "Актуальна ціна",
+    "discount": "Знижка",
+}
+ANSWERS = {
+    "stock": "Менеджер перевіряє, чи є всі позиції в потрібній кількості.",
+    "price": "Менеджер звіряє актуальну ціну кожної позиції та доставку.",
+    "discount": "Менеджер уточнює, які знижки діють для цього обсягу.",
+}
+
+
 # Збереження та прив'язка кошторисів
 class Estimates:
     def __init__(self, path):
@@ -33,6 +45,12 @@ class Estimates:
                 code TEXT UNIQUE NOT NULL,
                 owner INTEGER,
                 data TEXT NOT NULL
+            );
+            CREATE TABLE IF NOT EXISTS requests (
+                id INTEGER PRIMARY KEY,
+                estimate_id INTEGER NOT NULL REFERENCES estimates (id),
+                topic TEXT NOT NULL,
+                UNIQUE (estimate_id, topic)
             );
         """)
 
@@ -62,6 +80,32 @@ class Estimates:
             return self.db.execute(
                 "SELECT * FROM estimates WHERE owner = ? ORDER BY id DESC LIMIT 10", (owner,)
             ).fetchall()
+
+    def delete(self, code, owner):
+        with self.lock, self.db:
+            row = self.db.execute(
+                "SELECT id FROM estimates WHERE code = ? AND owner = ?", (code, owner)
+            ).fetchone()
+            if not row:
+                return False
+            self.db.execute("DELETE FROM requests WHERE estimate_id = ?", (row["id"],))
+            self.db.execute("DELETE FROM estimates WHERE id = ?", (row["id"],))
+            return True
+
+    def add_request(self, code, owner, topic):
+        with self.lock, self.db:
+            row = self.db.execute(
+                "SELECT id FROM estimates WHERE code = ? AND owner = ?", (code, owner)
+            ).fetchone()
+            if not row:
+                return None
+            self.db.execute(
+                "INSERT OR IGNORE INTO requests (estimate_id, topic) VALUES (?, ?)", (row["id"], topic)
+            )
+            return self.db.execute(
+                "SELECT id FROM requests WHERE estimate_id = ? AND topic = ?", (row["id"], topic)
+            ).fetchone()["id"]
+
 
 def number_in(value, maximum):
     return type(value) in (float, int) and 0 <= value <= maximum and math.isfinite(value)
@@ -208,9 +252,16 @@ def format_amount(value):
 MENU = [
     ["🧮 Калькулятор", "🧾 Мої кошториси"],
     ["ℹ️ Як користуватися", "📍 Контакти"],
+    ["💬 Зв’язок із менеджером"],
 ]
+CANCEL = "✕ Скасувати"
 KEYBOARD = {
     "keyboard": [[{"text": label} for label in row] for row in MENU],
+    "resize_keyboard": True,
+    "is_persistent": True,
+}
+CONTACT_KEYBOARD = {
+    "keyboard": [[{"text": "📱 Поділитися номером", "request_contact": True}, {"text": CANCEL}]],
     "resize_keyboard": True,
     "is_persistent": True,
 }
@@ -219,6 +270,7 @@ ACTIONS = {
     MENU[0][1]: "history", "/estimates": "history",
     MENU[1][0]: "help", "/help": "help",
     MENU[1][1]: "contacts", "/contacts": "contacts",
+    MENU[2][0]: "manager", "/manager": "manager",
 }
 COMMANDS = [
     {"command": "start", "description": "Почати"},
@@ -226,6 +278,7 @@ COMMANDS = [
     {"command": "estimates", "description": "Мої кошториси"},
     {"command": "help", "description": "Як користуватися"},
     {"command": "contacts", "description": "Контакти магазину"},
+    {"command": "manager", "description": "Зв’язок із менеджером"},
 ]
 BACK_TO_HISTORY = row_button("← До моїх кошторисів", "history")
 
@@ -261,11 +314,13 @@ def send_card(send, row, site_url, saved=False):
     prefix = "✅ Кошторис додано до ваших розрахунків.\n\n" if saved else ""
     send(prefix + text, [
         open_button,
+        row_button("💬 Уточнити кошторис", "topics:" + code),
+        row_button("🗑 Видалити кошторис", "delete:" + code),
         BACK_TO_HISTORY,
     ])
 
 
-def handle_update(update, store, site_url, call):
+def handle_update(update, store, site_url, call, pending_contacts):
     callback = update.get("callback_query")
     message = callback.get("message") if callback else update.get("message")
     if not message or message.get("chat", {}).get("type") != "private":
@@ -308,11 +363,25 @@ def handle_update(update, store, site_url, call):
         call("answerCallbackQuery", {"callback_query_id": callback["id"]})
         action = callback.get("data", "")
     else:
+        contact = message.get("contact")
+        if contact:
+            if owner not in pending_contacts:
+                send("Для тесту зворотного дзвінка оберіть «Зв’язок із менеджером».", keyboard=KEYBOARD)
+            elif contact.get("user_id") != owner:
+                send("Скористайтеся кнопкою «Поділитися номером», щоб надіслати свій контакт.",
+                     keyboard=CONTACT_KEYBOARD)
+            else:
+                pending_contacts.discard(owner)
+                send("✅ <b>Тест зворотного дзвінка пройдено.</b>\n"
+                     "Для реального уточнення ціни або наявності скористайтеся розділом «Контакти».",
+                     keyboard=KEYBOARD)
+            return
         text = message.get("text", "").strip()
         if not text:
             return
         words = text.split(maxsplit=1)
         if words[0] == "/start":
+            pending_contacts.discard(owner)
             send(f"👋 <b>{greeting(time.localtime().tm_hour)}!</b> Це «Кераміка-ДТ».\n"
                  "Тут зберігаються ваші кошториси з калькулятора матеріалів.", keyboard=KEYBOARD)
             if len(words) == 2:
@@ -322,10 +391,20 @@ def handle_update(update, store, site_url, call):
                 else:
                     send("Посилання на кошторис недоступне.", [BACK_TO_HISTORY])
             return
+        if text == CANCEL:
+            pending_contacts.discard(owner)
+            send("Запит на номер скасовано.", keyboard=KEYBOARD)
+            return
         action = ACTIONS.get(text)
         if not action:
-            send("Оберіть дію на клавіатурі внизу.", keyboard=KEYBOARD)
+            if owner in pending_contacts:
+                send("Натисніть «Поділитися номером» або «Скасувати».", keyboard=CONTACT_KEYBOARD)
+            else:
+                send("Оберіть дію на клавіатурі внизу.", keyboard=KEYBOARD)
             return
+        if owner in pending_contacts and action != "manager":
+            pending_contacts.discard(owner)
+            send("Запит на номер скасовано.", keyboard=KEYBOARD)
 
     if action == "menu":
         send("Основні дії доступні на клавіатурі внизу.")
@@ -348,7 +427,7 @@ def handle_update(update, store, site_url, call):
              "1. Відкрийте калькулятор і виберіть матеріал у каталозі.\n"
              "2. Вкажіть розміри або кількість і додайте позицію до кошторису.\n"
              "3. Збережіть PDF або натисніть «Зберегти в Telegram».\n\n"
-             "Збережені розрахунки можна відкрити в розділі «Мої кошториси».")
+             "Збережені розрахунки можна відкрити або видалити в розділі «Мої кошториси».")
         return
     if action == "contacts":
         send("📍 <b>Магазин-склад «Кераміка-ДТ»</b>\n"
@@ -358,6 +437,14 @@ def handle_update(update, store, site_url, call):
              "Підготуйте список матеріалів, щоб магазин міг уточнити наявність і доставку.",
              [[{"text": "Контакти й схема проїзду ↗", "url": CONTACT_URL}]])
         return
+    if action == "manager":
+        pending_contacts.add(owner)
+        send("💬 <b>Зв’язок із менеджером</b>\n"
+             "Поділіться своїм номером, щоб перевірити, як працює запит на дзвінок щодо ціни, "
+             "наявності чи доставки. Це демонстрація. Бот не зберігає номер і не передає його магазину.",
+             keyboard=CONTACT_KEYBOARD)
+        return
+
     parts = action.split(":")
     if len(parts) < 2:
         return
@@ -373,8 +460,50 @@ def handle_update(update, store, site_url, call):
         send(f"↗ <b>Кошторис №{estimate_number(row)}</b>\n"
              f"Відкрийте на комп’ютері, де запущено сайт:\n{escape(site_url)}?estimate={quote(code)}",
              [back])
+    elif command == "delete":
+        send(f"🗑 <b>Видалити кошторис №{estimate_number(row)}?</b>\n"
+             "Збережене посилання після цього перестане відкриватися.",
+             [row_button("Так, видалити", "remove:" + code), back])
+    elif command == "remove":
+        if store.delete(code, owner):
+            show_history("✅ Кошторис видалено.\n\n")
+        else:
+            show_history()
+    elif command == "topics":
+        options = [
+            row_button(icon + " " + label, f"topic:{code}:{topic}")
+            for (topic, label), icon in zip(TOPICS.items(), ("📦", "💰", "🏷"))
+        ]
+        send(f"💬 <b>Уточнення щодо №{estimate_number(row)}</b>\nОберіть тему звернення.",
+             options + [back])
+    elif len(parts) == 3 and parts[2] in TOPICS:
+        topic = parts[2]
+        if command == "topic":
+            items = json.loads(row["data"])["items"]
+            lines = []
+            for item in items[:10]:
+                result = item["result"]
+                count = f"{result['packages']} уп." if result.get("packages") else f"{result['quantity']:g} {result['unit']}"
+                lines.append(f"• {escape(item['name'])} — {count}")
+            if len(items) > 10:
+                lines.append(f"Ще позицій: {len(items) - 10}")
+            send(f"📝 <b>{TOPICS[topic]}</b> · №{estimate_number(row)}\n" + "\n".join(lines), [
+                row_button("✓ Створити демозаявку", f"confirm:{code}:{topic}"),
+                row_button("← Змінити тему", "topics:" + code),
+            ])
+        elif command == "confirm":
+            request_id = store.add_request(code, owner, topic)
+            if request_id is None:
+                send("Кошторис недоступний.", [BACK_TO_HISTORY])
+                return
+            send(f"✅ <b>Демозаявка №{request_id} створена</b>\n"
+                 f"Кошторис №{estimate_number(row)} · {TOPICS[topic]}\n\n"
+                 f"{ANSWERS[topic]}\nЦе демонстраційне звернення.", [back])
+
+
 def poll_bot(token, store, site_url):
     offset = 0
+    pending_contacts = set()
     connected = False
 
     def call(method, data):
@@ -390,7 +519,7 @@ def poll_bot(token, store, site_url):
                 connected = True
             for update in updates:
                 try:
-                    handle_update(update, store, site_url, call)
+                    handle_update(update, store, site_url, call, pending_contacts)
                 except HTTPError:
                     print("Telegram не прийняв відповідь на дію.")
                 offset = update["update_id"] + 1
