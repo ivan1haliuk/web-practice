@@ -1,23 +1,17 @@
 """Кераміка-ДТ. Кошториси будівельних матеріалів.
 
-Запуск на ПК (Python 3.11 або новіший, без додаткових пакетів):
-1. Розпакуйте весь проєкт. Запустіть telegram-bot/bot.py.
-2. Введіть токен свого бота у терміналі. Введення приховане.
-3. Відкрийте адресу з консолі. Для зупинки натисніть Ctrl+C.
-
 Сайт: index.html, стилі в assets/css, каталог в assets/data/products.json.
 Розрахунки виконує calculator.js, інтерфейсом керує main.js.
-Сервер приймає кошториси та зберігає їх у SQLite. Для перегляду
-в Telegram виберіть матеріал, додайте в кошторис, натисніть
-«Зберегти в Telegram» і Start. Посилання на кошторис є приватним.
-Для одного токена має працювати лише один екземпляр бота.
-На сервері токен задається у TELEGRAM_BOT_TOKEN, шлях до бази –
-в ESTIMATES_DB. Для публічних посилань додайте --site-url https://ваш-сайт/.
+Nginx віддає сайт і передає запити кошторисів до Python. Дані зберігаються у SQLite.
+Бот на AWS EC2 запускається службою web-practice під керуванням systemd.
+Перед запуском служба зчитує токен з AWS Systems Manager Parameter Store
+і передає його програмі через TELEGRAM_BOT_TOKEN.
+ESTIMATES_DB задає шлях до SQLite, --site-url задає адресу сайту на EC2.
+Для перевірки стану на EC2 використайте systemctl status web-practice.
 Кнопка «Сума в євро» отримує курс НБУ на поточну дату.
 """
 
 import argparse
-import getpass
 import json
 import math
 import os
@@ -26,18 +20,13 @@ import secrets
 import sqlite3
 import time
 from html import escape
-from http.server import SimpleHTTPRequestHandler, ThreadingHTTPServer
-from pathlib import Path
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from threading import Lock, Thread
 from urllib.error import HTTPError, URLError
 from urllib.parse import quote, urlsplit
 from urllib.request import Request, urlopen
 
 
-FOLDER = Path(__file__).resolve().parent
-SITE = FOLDER.parent
-if (SITE / "web-practice" / "index.html").is_file():
-    SITE = SITE / "web-practice"
 BOT_NAME = "KeramikaDTKoshtorysBot"
 CONTACT_URL = "https://keramika.if.ua/index.php?route=information/contact"
 TOPICS = {
@@ -227,26 +216,11 @@ def valid_estimate(data):
     return data["total"] == (subtotal - discount + cents(data["delivery"])) / 100
 
 
-# Сайт і передача кошторисів
-def create_server(store, port, username):
-    class SiteHandler(SimpleHTTPRequestHandler):
-        def __init__(self, *args):
-            super().__init__(*args, directory=str(SITE))
-
+# API кошторисів для Nginx
+def create_server(store):
+    class EstimateHandler(BaseHTTPRequestHandler):
         def log_message(self, _format, *_args):
             pass
-
-        # Локальний сервер відкриває лише файли сайту.
-        def send_head(self):
-            path = Path(self.translate_path(self.path)).resolve()
-            index = SITE / "index.html"
-            if path == SITE:
-                path = index.resolve()
-            assets = SITE / "assets"
-            if not path.is_file() or (path != index and not path.is_relative_to(assets)):
-                self.send_error(404)
-                return None
-            return super().send_head()
 
         def end_headers(self):
             self.send_header("Referrer-Policy", "no-referrer")
@@ -271,7 +245,7 @@ def create_server(store, port, username):
                 else:
                     self.send_json(404, {"error": "Кошторис не знайдено."})
                 return
-            super().do_GET()
+            self.send_error(404)
 
         def do_POST(self):
             if self.path != "/api/estimates":
@@ -291,9 +265,9 @@ def create_server(store, port, username):
             except (ValueError, OverflowError, RecursionError, TypeError):
                 self.send_json(400, {"error": "Перевірте дані кошторису."})
                 return
-            self.send_json(201, {"url": f"https://t.me/{username}?start={code}"})
+            self.send_json(201, {"url": f"https://t.me/{BOT_NAME}?start={code}"})
 
-    return ThreadingHTTPServer(("127.0.0.1", port), SiteHandler)
+    return ThreadingHTTPServer(("127.0.0.1", 8765), EstimateHandler)
 
 
 # Повідомлення і кнопки Telegram
@@ -392,10 +366,7 @@ def send_card(send, row, site_url, saved=False):
         "Ціни орієнтовні. Наявність і остаточну вартість уточнюйте в магазині."
     )
     code = row["code"]
-    if site_url.startswith("https://"):
-        open_button = [{"text": "↗ Відкрити на сайті", "url": f"{site_url}?estimate={quote(code)}"}]
-    else:
-        open_button = row_button("↗ Відкрити на сайті", "open:" + code)
+    open_button = [{"text": "↗ Відкрити на сайті", "url": f"{site_url}?estimate={quote(code)}"}]
     prefix = "✅ Кошторис додано до ваших розрахунків.\n\n" if saved else ""
     send(prefix + text, [
         open_button,
@@ -515,13 +486,8 @@ def handle_update(update, store, site_url, call, pending_contacts):
         send("Оберіть потрібний розділ.", keyboard=KEYBOARD)
         return
     if action == "calculator":
-        url = site_url + "#calculator"
-        if site_url.startswith("https://"):
-            send("🧮 <b>Калькулятор матеріалів</b>",
-                 [[{"text": "Відкрити калькулятор ↗", "url": url}]])
-        else:
-            send("🧮 <b>Калькулятор матеріалів</b>\n"
-                 f"Відкрийте на комп’ютері, де запущено сайт:\n{escape(url)}")
+        send("🧮 <b>Калькулятор матеріалів</b>",
+             [[{"text": "Відкрити калькулятор ↗", "url": site_url + "#calculator"}]])
         return
     if action == "history":
         show_history()
@@ -568,9 +534,7 @@ def handle_update(update, store, site_url, call, pending_contacts):
         total = json.loads(row["data"])["total"]
         send(f"🧾 {estimate_number(row)} · {format_amount(total)} грн\n" + euro_total(total), [back])
     elif command == "open":
-        send(f"↗ <b>Кошторис №{estimate_number(row)}</b>\n"
-             f"Відкрийте на комп’ютері, де запущено сайт:\n{escape(site_url)}?estimate={quote(code)}",
-             [back])
+        send_card(send, row, site_url)
     elif command == "delete":
         send(f"🗑 <b>Видалити кошторис №{estimate_number(row)}?</b>\n"
              "Збережене посилання після цього перестане відкриватися.",
@@ -647,30 +611,20 @@ def poll_bot(token, store, site_url):
 
 
 def main():
-    parser = argparse.ArgumentParser(description="Сайт і Telegram-бот кошторисів")
-    parser.add_argument("--port", type=int, default=8765)
-    parser.add_argument("--site-url", help="Публічна HTTPS-адреса сайту, якщо вона налаштована")
+    parser = argparse.ArgumentParser(description="Telegram-бот кошторисів на AWS EC2")
+    parser.add_argument("--site-url", required=True, help="Публічна HTTPS-адреса сайту")
     args = parser.parse_args()
-    if args.site_url and (not args.site_url.startswith("https://") or urlsplit(args.site_url).query or urlsplit(args.site_url).fragment):
+    address = urlsplit(args.site_url)
+    if address.scheme != "https" or not address.hostname or address.query or address.fragment:
         parser.error("--site-url має бути HTTPS-адресою без параметрів")
-    local_url = f"http://127.0.0.1:{args.port}/"
-    site_url = args.site_url or local_url
-
-    try:
-        with urlopen(local_url, timeout=1) as response:
-            running = b'id="telegram-button"' in response.read(65536)
-    except OSError:
-        running = False
-
-    if running:
-        print(f"Сайт уже запущений: {local_url}")
-        return
+    site_url = args.site_url.rstrip("/") + "/"
 
     token = os.getenv("TELEGRAM_BOT_TOKEN", "").strip()
-    if not token:
-        token = getpass.getpass("Введіть токен Telegram-бота: ").strip()
     if not re.fullmatch(r"\d+:[A-Za-z0-9_-]+", token):
-        parser.error("Некоректний формат токена")
+        parser.error("У службі web-practice відсутній коректний TELEGRAM_BOT_TOKEN")
+    database = os.getenv("ESTIMATES_DB", "").strip()
+    if not os.path.isabs(database):
+        parser.error("ESTIMATES_DB має містити абсолютний шлях до бази SQLite")
     try:
         username = telegram_request(token, "getMe")["username"]
     except (HTTPError, URLError, TimeoutError, ValueError, KeyError):
@@ -684,25 +638,15 @@ def main():
         telegram_request(token, "setMyCommands", {"commands": COMMANDS})
     except (OSError, ValueError):
         print("Меню команд не вдалося оновити.")
-    database = os.getenv("ESTIMATES_DB") or FOLDER / "estimates.sqlite3"
     store = Estimates(database)
-    try:
-        server = create_server(store, args.port, username)
-    except OSError:
-        parser.error(f"Не вдалося відкрити локальний порт {args.port}. Перевірте, чи він вільний.")
-
-    with server:
+    with create_server(store) as server:
         worker = Thread(target=poll_bot, args=(token, store, site_url), daemon=True)
         worker.start()
-        print(f"Бота @{username} підключено. Сайт: {local_url}")
-        print("Поки бот працює, залиште це вікно відкритим.")
-        try:
-            server.timeout = 1
-            while worker.is_alive():
-                server.handle_request()
-            raise SystemExit("Бот зупинився. Перезапустіть програму.")
-        except KeyboardInterrupt:
-            print("Роботу завершено.")
+        print(f"Бота @{username} підключено. Сайт: {site_url}")
+        server.timeout = 1
+        while worker.is_alive():
+            server.handle_request()
+        raise SystemExit("Бот зупинився.")
 
 
 if __name__ == "__main__":

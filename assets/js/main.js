@@ -10,9 +10,7 @@
     const sort = get('catalog-sort');
     const catalogLimit = 12;
     const draftsKey = 'keramika-estimate';
-    const estimatesUrl = location.hostname === 'ivan1haliuk.github.io'
-        ? 'https://98.95.36.47/api/estimates'
-        : 'api/estimates';
+    const estimatesUrl = 'https://98.95.36.47/api/estimates';
     const priceLabels = {
         'шт.': 'Ціна за штуку', 'міш.': 'Ціна за мішок', 'уп.': 'Ціна за упаковку',
         'м': 'Ціна за метр', 'кг': 'Ціна за кілограм'
@@ -530,11 +528,8 @@
                 searchText: normalize(product.name + ' ' + product.categoryName + ' KD-' + product.id + ' ' + product.keywords)
             }));
         } catch {
-            const isFile = location.protocol === 'file:';
-            status.textContent = isFile
-                ? 'Відкрийте сайт через Live Server для завантаження каталогу.'
-                : 'Не вдалося завантажити каталог.';
-            retry.hidden = isFile;
+            status.textContent = 'Не вдалося завантажити каталог.';
+            retry.hidden = false;
             return;
         } finally {
             clearTimeout(timer);
