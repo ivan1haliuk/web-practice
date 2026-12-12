@@ -697,14 +697,21 @@
             get('cancel-edit').hidden = false;
         }
         if (target.dataset.remove !== undefined) {
-            items.splice(Number(target.dataset.remove), 1);
+            const index = Number(target.dataset.remove);
+            const scrollTop = window.scrollY;
+            items.splice(index, 1);
             editIndex = -1;
             get('add-button').textContent = 'Додати до кошторису';
             get('cancel-edit').hidden = true;
             renderEstimate();
             saveDraft();
             showMobileEstimateStatus('');
-            get('estimate-tab').focus();
+
+            // Після видалення фокус лишається біля сусідньої позиції.
+            const buttons = order.querySelectorAll('.remove-button');
+            const next = buttons[Math.min(index, buttons.length - 1)] || get('empty-catalog');
+            next.focus({ preventScroll: true });
+            window.scrollTo({ top: scrollTop, behavior: 'instant' });
         }
     });
     get('clear-button').addEventListener('click', () => {
