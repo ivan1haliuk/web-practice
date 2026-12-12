@@ -1,7 +1,26 @@
+"""Кераміка-ДТ. Кошториси будівельних матеріалів.
+
+Запуск на ПК (Python 3.11 або новіший, без додаткових пакетів):
+1. Розпакуйте весь проєкт. Запустіть telegram-bot/bot.py.
+2. Введіть токен свого бота у терміналі. Введення приховане.
+3. Відкрийте адресу з консолі. Для зупинки натисніть Ctrl+C.
+
+Сайт: index.html, стилі в assets/css, каталог в assets/data/products.json.
+Розрахунки виконує calculator.js, інтерфейсом керує main.js.
+Сервер приймає кошториси та зберігає їх у SQLite. Для перегляду
+в Telegram виберіть матеріал, додайте в кошторис, натисніть
+«Зберегти в Telegram» і Start. Посилання на кошторис є приватним.
+Для одного токена має працювати лише один екземпляр бота.
+На сервері токен задається у TELEGRAM_BOT_TOKEN, шлях до бази –
+в ESTIMATES_DB. Для публічних посилань додайте --site-url https://ваш-сайт/.
+Кнопка «Сума в євро» отримує курс НБУ на поточну дату.
+"""
+
 import argparse
 import getpass
 import json
 import math
+import os
 import re
 import secrets
 import sqlite3
@@ -39,6 +58,7 @@ class Estimates:
         self.db = sqlite3.connect(path, check_same_thread=False)
         self.db.row_factory = sqlite3.Row
         self.lock = Lock()
+        self.renaming = {}
         self.db.executescript("""
             CREATE TABLE IF NOT EXISTS estimates (
                 id INTEGER PRIMARY KEY,
@@ -74,6 +94,19 @@ class Estimates:
                 WHERE code = ? AND (owner IS NULL OR owner = ?) RETURNING *""",
                 (owner, code, owner),
             ).fetchone()
+
+    def rename(self, code, owner, name):
+        with self.lock, self.db:
+            row = self.db.execute(
+                "SELECT data FROM estimates WHERE code = ? AND owner = ?", (code, owner)
+            ).fetchone()
+            if not row:
+                return False
+            data = json.loads(row["data"])
+            data["name"] = name
+            self.db.execute("UPDATE estimates SET data = ? WHERE code = ?",
+                            (json.dumps(data, ensure_ascii=False), code))
+            return True
 
     def history(self, owner):
         with self.lock:
@@ -111,6 +144,12 @@ def number_in(value, maximum):
     return type(value) in (float, int) and 0 <= value <= maximum and math.isfinite(value)
 
 
+# Перевірка суми в копійках
+def cents(value):
+    amount = value * 100
+    return math.floor(amount + amount * math.ulp(1.0) + 0.5)
+
+
 def valid_estimate(data):
     if not isinstance(data, dict):
         return False
@@ -122,6 +161,7 @@ def valid_estimate(data):
         return False
     if not number_in(data.get("total"), 1_000_000_000_000_000):
         return False
+    subtotal = 0
     for item in items:
         if not isinstance(item, dict) or item.get("mode") not in ("area", "quantity"):
             return False
@@ -155,7 +195,36 @@ def valid_estimate(data):
             return False
         elif source.get("unit") not in ("шт.", "міш.", "уп.", "м", "кг"):
             return False
-    return True
+        if item["mode"] == "area":
+            area = round(source["length"] * source["width"], 8)
+            quantity = round(area * (1 + source["reserve"] / 100), 8)
+            if coverage is not None:
+                ratio = quantity / coverage
+                if not math.isfinite(ratio) or ratio > 9_007_199_254_740_991:
+                    return False
+                count = math.ceil(ratio - 4 * math.ulp(1.0) * max(1, ratio))
+                if count != packages:
+                    return False
+                quantity = round(count * coverage, 8)
+            elif packages is not None:
+                return False
+            unit = "м²"
+        else:
+            unit = source["unit"]
+            quantity = source["amount"]
+            if packages is not None or (unit in ("шт.", "міш.", "уп.") and quantity % 1):
+                return False
+
+        if quantity <= 0 or result["unit"] != unit or abs(result["quantity"] - quantity) > 0.00000001:
+            return False
+        line = cents(quantity * source["price"])
+        if line > 100_000_000_000_000 or result.get("total") != line / 100:
+            return False
+        if result.get("price") != source["price"]:
+            return False
+        subtotal += line
+    discount = cents(subtotal / 100 * data["discount"] / 100)
+    return data["total"] == (subtotal - discount + cents(data["delivery"])) / 100
 
 
 # Сайт і передача кошторисів
@@ -219,7 +288,7 @@ def create_server(store, port, username):
                 if not valid_estimate(data):
                     raise ValueError()
                 code = store.save(data)
-            except (ValueError, OverflowError):
+            except (ValueError, OverflowError, RecursionError, TypeError):
                 self.send_json(400, {"error": "Перевірте дані кошторису."})
                 return
             self.send_json(201, {"url": f"https://t.me/{username}?start={code}"})
@@ -239,6 +308,22 @@ def telegram_request(token, method, data=None):
     if not result.get("ok"):
         raise ValueError("Telegram не прийняв запит.")
     return result["result"]
+
+
+# Перерахунок за офіційним курсом НБУ
+def euro_total(amount):
+    date = time.strftime("%Y%m%d")
+    url = f"https://bank.gov.ua/NBUStatService/v1/statdirectory/exchange?valcode=EUR&date={date}&json"
+    try:
+        with urlopen(url, timeout=4) as response:
+            currency = json.load(response)[0]
+        rate = currency["rate"]
+        if currency["cc"] != "EUR" or not number_in(rate, 1000000) or not rate or not isinstance(currency.get("exchangedate"), str):
+            raise ValueError()
+        return (f"Орієнтовно <b>{format_amount(amount / rate)} €</b>\n"
+                f"Курс НБУ на {escape(currency['exchangedate'])} – {rate} грн за 1 €.")
+    except (OSError, ValueError, TypeError, KeyError, IndexError):
+        return "Курс НБУ тимчасово недоступний. Сума в гривнях залишається без змін."
 
 
 def row_button(text, callback):
@@ -314,6 +399,8 @@ def send_card(send, row, site_url, saved=False):
     prefix = "✅ Кошторис додано до ваших розрахунків.\n\n" if saved else ""
     send(prefix + text, [
         open_button,
+        row_button("✏️ Змінити назву", "rename:" + code),
+        row_button("💶 Сума в євро", "euro:" + code),
         row_button("💬 Уточнити кошторис", "topics:" + code),
         row_button("🗑 Видалити кошторис", "delete:" + code),
         BACK_TO_HISTORY,
@@ -360,6 +447,7 @@ def handle_update(update, store, site_url, call, pending_contacts):
         send(note + "🧾 <b>Мої кошториси</b>\n" + details, buttons)
 
     if callback:
+        store.renaming.pop(owner, None)
         call("answerCallbackQuery", {"callback_query_id": callback["id"]})
         action = callback.get("data", "")
     else:
@@ -380,6 +468,22 @@ def handle_update(update, store, site_url, call, pending_contacts):
         if not text:
             return
         words = text.split(maxsplit=1)
+        if text in ACTIONS or text == CANCEL or text.startswith("/"):
+            store.renaming.pop(owner, None)
+        if owner in store.renaming:
+            if len(text) > 80:
+                send("Введіть назву до 80 символів або /cancel.")
+                return
+            code = store.renaming.pop(owner)
+            if store.rename(code, owner, " ".join(text.split())):
+                send_card(send, store.read(code), site_url)
+            else:
+                send("Кошторис недоступний.", [BACK_TO_HISTORY])
+            return
+        if text == "/cancel":
+            pending_contacts.discard(owner)
+            send("Дію скасовано.", keyboard=KEYBOARD)
+            return
         if words[0] == "/start":
             pending_contacts.discard(owner)
             send(f"👋 <b>{greeting(time.localtime().tm_hour)}!</b> Це «Кераміка-ДТ».\n"
@@ -427,7 +531,7 @@ def handle_update(update, store, site_url, call, pending_contacts):
              "1. Відкрийте калькулятор і виберіть матеріал у каталозі.\n"
              "2. Вкажіть розміри або кількість і додайте позицію до кошторису.\n"
              "3. Збережіть PDF або натисніть «Зберегти в Telegram».\n\n"
-             "Збережені розрахунки можна відкрити або видалити в розділі «Мої кошториси».")
+             "У розділі «Мої кошториси» можна відкрити, перейменувати або видалити кошторис і переглянути суму в євро.")
         return
     if action == "contacts":
         send("📍 <b>Магазин-склад «Кераміка-ДТ»</b>\n"
@@ -456,6 +560,13 @@ def handle_update(update, store, site_url, call, pending_contacts):
     back = row_button("← До кошторису", "card:" + code)
     if command == "card":
         send_card(send, row, site_url)
+    elif command == "rename":
+        pending_contacts.discard(owner)
+        store.renaming[owner] = code
+        send("✏️ Напишіть нову назву кошторису (до 80 символів). Для скасування – /cancel.", [back])
+    elif command == "euro":
+        total = json.loads(row["data"])["total"]
+        send(f"🧾 {estimate_number(row)} · {format_amount(total)} грн\n" + euro_total(total), [back])
     elif command == "open":
         send(f"↗ <b>Кошторис №{estimate_number(row)}</b>\n"
              f"Відкрийте на комп’ютері, де запущено сайт:\n{escape(site_url)}?estimate={quote(code)}",
@@ -522,6 +633,8 @@ def poll_bot(token, store, site_url):
                     handle_update(update, store, site_url, call, pending_contacts)
                 except HTTPError:
                     print("Telegram не прийняв відповідь на дію.")
+                except (KeyError, TypeError, ValueError):
+                    print("Не вдалося опрацювати повідомлення.")
                 offset = update["update_id"] + 1
         except HTTPError as error:
             connected = False
@@ -553,7 +666,9 @@ def main():
         print(f"Сайт уже запущений: {local_url}")
         return
 
-    token = getpass.getpass("Введіть токен Telegram-бота: ").strip()
+    token = os.getenv("TELEGRAM_BOT_TOKEN", "").strip()
+    if not token:
+        token = getpass.getpass("Введіть токен Telegram-бота: ").strip()
     if not re.fullmatch(r"\d+:[A-Za-z0-9_-]+", token):
         parser.error("Некоректний формат токена")
     try:
@@ -569,18 +684,23 @@ def main():
         telegram_request(token, "setMyCommands", {"commands": COMMANDS})
     except (OSError, ValueError):
         print("Меню команд не вдалося оновити.")
-    store = Estimates(FOLDER / "estimates.sqlite3")
+    database = os.getenv("ESTIMATES_DB") or FOLDER / "estimates.sqlite3"
+    store = Estimates(database)
     try:
         server = create_server(store, args.port, username)
     except OSError:
         parser.error(f"Не вдалося відкрити локальний порт {args.port}. Перевірте, чи він вільний.")
 
     with server:
-        Thread(target=poll_bot, args=(token, store, site_url), daemon=True).start()
+        worker = Thread(target=poll_bot, args=(token, store, site_url), daemon=True)
+        worker.start()
         print(f"Бота @{username} підключено. Сайт: {local_url}")
         print("Поки бот працює, залиште це вікно відкритим.")
         try:
-            server.serve_forever()
+            server.timeout = 1
+            while worker.is_alive():
+                server.handle_request()
+            raise SystemExit("Бот зупинився. Перезапустіть програму.")
         except KeyboardInterrupt:
             print("Роботу завершено.")
 

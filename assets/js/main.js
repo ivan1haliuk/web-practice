@@ -9,6 +9,8 @@
     const catalog = get('product-grid');
     const sort = get('catalog-sort');
     const catalogLimit = 12;
+    const draftsKey = 'keramika-estimate';
+    const estimatesUrl = 'api/estimates';
     const priceLabels = {
         'шт.': 'Ціна за штуку', 'міш.': 'Ціна за мішок', 'уп.': 'Ціна за упаковку',
         'м': 'Ціна за метр', 'кг': 'Ціна за кілограм'
@@ -354,6 +356,25 @@
         return valid ? totals : null;
     }
 
+    // Чернетка зберігається в поточній вкладці
+    function saveDraft() {
+        get('telegram-status').textContent = '';
+        try {
+            if (items.length) {
+                sessionStorage.setItem(draftsKey, JSON.stringify({
+                    name: get('project-name').value,
+                    discount: get('discount').value,
+                    delivery: get('delivery').value,
+                    items
+                }));
+            } else {
+                sessionStorage.removeItem(draftsKey);
+            }
+        } catch {
+            // Без доступу до сховища кошторис працює до оновлення сторінки.
+        }
+    }
+
     // Збереження кошторису для Telegram
     async function saveToTelegram() {
         const totals = summary();
@@ -364,7 +385,7 @@
         telegram.disabled = true;
         status.textContent = 'Зберігаємо кошторис…';
         try {
-            const response = await fetch('api/estimates', {
+            const response = await fetch(estimatesUrl, {
                 method: 'POST',
                 headers: { 'Content-Type': 'application/json' },
                 body: JSON.stringify({
@@ -375,17 +396,22 @@
                     items
                 })
             });
+            if (response.status === 400 || response.status === 413) {
+                status.textContent = 'Перевірте суми й кількість матеріалів або розділіть великий кошторис.';
+                return;
+            }
             if (!response.ok) throw new Error('Кошторис не збережено');
             const data = await response.json();
+            if (!status.textContent) return;
             const url = new URL(data.url);
             if (url.origin !== 'https://t.me' || url.pathname.toLowerCase() !== '/keramikadtkoshtorysbot') {
-                status.textContent = 'Потрібен бот @KeramikaDTKoshtorysBot. Перевірте, з яким токеном запущено bot.py.';
+                status.textContent = 'Не вдалося відкрити бота «Кераміка-ДТ».';
                 return;
             }
             status.textContent = 'Кошторис збережено. У Telegram натисніть Start.';
             window.location.assign(url.href);
         } catch {
-            status.textContent = 'Telegram зараз недоступний. Кошторис можна зберегти як PDF.';
+            if (status.textContent) status.textContent = 'Telegram зараз недоступний. Кошторис можна зберегти як PDF.';
         } finally {
             saving = false;
             summary();
@@ -395,13 +421,19 @@
     // Відновлення кошторису з посилання
     async function restoreEstimate() {
         const code = new URLSearchParams(window.location.search).get('estimate');
-        if (!code) return;
         const status = get('telegram-status');
         try {
-            if (!/^[A-Za-z0-9_-]{24}$/.test(code)) throw new Error('Некоректний код');
-            const response = await fetch('api/estimates/' + code);
-            if (!response.ok) throw new Error('Кошторис не знайдено');
-            const data = await response.json();
+            let data;
+            if (code) {
+                if (!/^[A-Za-z0-9_-]{24}$/.test(code)) throw new Error('Некоректний код');
+                const response = await fetch(estimatesUrl + '/' + code);
+                if (!response.ok) throw new Error('Кошторис не знайдено');
+                data = await response.json();
+            } else {
+                const draft = sessionStorage.getItem(draftsKey);
+                if (!draft) return;
+                data = JSON.parse(draft);
+            }
             const restored = data.items.map((item) => {
                 const result = item.mode === 'area' ? calculateArea(item.source) : calculateQuantity(item.source);
                 return { ...item, result };
@@ -412,10 +444,14 @@
             get('discount').value = data.discount;
             get('delivery').value = data.delivery;
             renderEstimate();
-            openTab('estimate');
-            status.textContent = 'Кошторис відкрито. Позиції можна редагувати.';
+            if (code) {
+                history.replaceState(null, '', location.pathname);
+                saveDraft();
+                openTab('estimate');
+                status.textContent = 'Кошторис відкрито. Позиції можна редагувати.';
+            }
         } catch {
-            status.textContent = 'Не вдалося відкрити збережений кошторис.';
+            if (code) status.textContent = 'Не вдалося відкрити збережений кошторис.';
         }
     }
 
@@ -643,6 +679,7 @@
             message.textContent = 'Матеріал додано до кошторису.';
         }
         renderEstimate();
+        saveDraft();
         showMobileEstimateStatus((isEdit ? 'Оновлено: ' : 'Додано: ') + item.name);
         get('go-to-estimate').hidden = false;
     });
@@ -668,6 +705,7 @@
             get('add-button').textContent = 'Додати до кошторису';
             get('cancel-edit').hidden = true;
             renderEstimate();
+            saveDraft();
             showMobileEstimateStatus('');
             get('estimate-tab').focus();
         }
@@ -685,13 +723,18 @@
         ['discount', 'delivery'].forEach((id) => { get(id).value = '0'; });
         get('project-name').value = '';
         renderEstimate();
+        saveDraft();
         showMobileEstimateStatus('');
         get('estimate-tab').focus();
     });
     ['discount', 'delivery'].forEach((id) => {
-        get(id).addEventListener('input', summary);
+        get(id).addEventListener('input', () => {
+            summary();
+            saveDraft();
+        });
     });
     get('project-name').addEventListener('input', () => {
+        saveDraft();
         get('clear-button').hidden = !items.length && !get('project-name').value;
     });
     get('print-button').addEventListener('click', () => {
