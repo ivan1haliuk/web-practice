@@ -10,7 +10,9 @@
     const sort = get('catalog-sort');
     const catalogLimit = 12;
     const draftsKey = 'keramika-estimate';
-    const estimatesUrl = 'api/estimates';
+    const estimatesUrl = location.hostname === 'ivan1haliuk.github.io'
+        ? 'https://98.95.36.47/api/estimates'
+        : 'api/estimates';
     const priceLabels = {
         'шт.': 'Ціна за штуку', 'міш.': 'Ціна за мішок', 'уп.': 'Ціна за упаковку',
         'м': 'Ціна за метр', 'кг': 'Ціна за кілограм'
