@@ -91,10 +91,24 @@
             tab.classList.toggle('is-active', active);
             get(tab.dataset.panel).hidden = !active;
         });
+        if (id !== 'calculator' && location.hash === '#calculator') {
+            history.replaceState(null, '', location.pathname + location.search);
+        }
         suggestions.hidden = true;
         updateMobileEstimateVisibility();
         if (focus) {
             get(id + '-tab').focus();
+        }
+    }
+
+    // Перехід за посиланням із бота або з обкладинки
+    function openLinkedPanel() {
+        if (location.hash === '#calculator') {
+            openTab('calculator');
+            get('calculator').scrollIntoView();
+        } else if (location.hash === '#catalog-panel') {
+            openTab('catalog');
+            get('catalog-panel').scrollIntoView();
         }
     }
 
@@ -774,9 +788,7 @@
     renderEstimate();
     setMode('area');
     preview();
-    if (window.location.hash === '#calculator') {
-        openTab('calculator');
-        get('calculator').scrollIntoView();
-    }
+    openLinkedPanel();
+    window.addEventListener('hashchange', openLinkedPanel);
     restoreEstimate();
 })();
